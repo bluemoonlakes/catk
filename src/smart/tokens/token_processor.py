@@ -14,7 +14,7 @@
 import os
 import pickle
 from typing import Dict, Tuple
-
+from datetime import datetime
 import torch
 from omegaconf import DictConfig
 from torch import Tensor
@@ -41,7 +41,6 @@ class TokenProcessor(torch.nn.Module):
         super(TokenProcessor, self).__init__()
         self.map_token_sampling = map_token_sampling
         self.agent_token_sampling = agent_token_sampling
-        # 修改1: 将间隔从5改为1 (2Hz数据每0.5秒一帧)
         self.shift = 1
 
         module_dir = os.path.dirname(__file__)
@@ -152,6 +151,7 @@ class TokenProcessor(torch.nn.Module):
         valid, pos, heading, vel = self._extrapolate_agent_to_prev_token_step(
             valid, pos, heading, vel
         )
+        # print("pos_after_extra:",pos[9])
 
         # ! prepare output dict
         tokenized_agent = {
@@ -163,7 +163,6 @@ class TokenProcessor(torch.nn.Module):
             "batch": data["agent"]["batch"],
             "token_traj_all": token_traj_all,  # [n_agent, n_token, 6, 4, 2]
             "token_traj": token_traj,  # [n_agent, n_token, 4, 2]
-            # 修改2: 使用2Hz的间隔 (每帧都是0.5秒)
             "gt_pos_raw": pos[:, self.shift :: self.shift],  # [n_agent, n_step_token, 2]
             "gt_head_raw": heading[:, self.shift :: self.shift],  # [n_agent, n_step_token]
             "gt_valid_raw": valid[:, self.shift :: self.shift],  # [n_agent, n_step_token]
@@ -177,7 +176,7 @@ class TokenProcessor(torch.nn.Module):
         # ! match token for each agent
         if not self.training:
             # [n_agent]
-            tokenized_agent["gt_z_raw"] = data["agent"]["position"][:, 1, 2]  # 修改: 使用第二帧的z值
+            tokenized_agent["gt_z_raw"] = data["agent"]["position"][:, 2, 2] 
 
         token_dict = self._match_agent_token(
             valid=valid,
@@ -187,22 +186,43 @@ class TokenProcessor(torch.nn.Module):
             token_traj=token_traj,
         )
         tokenized_agent.update(token_dict)
+        # print("gt_pos:",tokenized_agent['gt_pos'][9])
+        # save_dir = "/inspire/hdd/project/wuliqifa/chenxinyan-240108120066/lizeyu/catk/token_debug"  # 修改为你的实际路径
+        # os.makedirs(save_dir, exist_ok=True)  # 确保目录存在
+        
+        # # 创建文件名，可以包含时间戳或其他标识
+        # timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        # filename = f"tokenization_data_{timestamp}.txt"
+        # filepath = os.path.join(save_dir, filename)
+        
+        # with open(filepath, 'w') as f:
+        #     f.write("tokenization data:\n")
+        #     f.write("=" * 50 + "\n")
+            
+        #     for i in range(tokenized_agent['gt_pos'].size(0)):
+        #         # 将tensor转换为可读字符串
+        #         gt_pos_str = str(tokenized_agent['gt_pos'][i].cpu().numpy())
+        #         f.write(f"Agent {i}: {gt_pos_str}\n")
+        
+        # print(f"数据已保存到: {filepath}")
         return tokenized_agent
-
+    
     def _match_agent_token(
         self,
         valid: Tensor,  # [n_agent, n_step]
         pos: Tensor,  # [n_agent, n_step, 2]
         heading: Tensor,  # [n_agent, n_step]
         agent_shape: Tensor,  # [n_agent, 2]
-        token_traj: Tensor,  # [n_agent, n_token, 4, 2] 当前的轮廓
+        token_traj: Tensor,  # [n_agent, n_token, 4, 2]
     ) -> Dict[str, Tensor]:
-        """对于2Hz数据，n_step_token = n_step - 1
+        """n_step_token=n_step//5
+        n_step_token=18 for train with BC.
+        n_step_token=2 for val/test and train with closed-loop rollout.
         Returns: Dict
-            # ! action that goes from [(0->1), (1->2), ..., (n-2->n-1)]
+            # ! action that goes from [(0->5), (5->10), ..., (85->90)]
             "valid_mask": [n_agent, n_step_token]
             "gt_idx": [n_agent, n_step_token]
-            # ! at step [1, 2, 3, ..., n_step-1]
+            # ! at step [5, 10, 15, ..., 90]
             "gt_pos": [n_agent, n_step_token, 2]
             "gt_heading": [n_agent, n_step_token]
             # ! noisy sampling for training data augmentation
@@ -215,6 +235,7 @@ class TokenProcessor(torch.nn.Module):
         range_a = torch.arange(n_agent)
 
         prev_pos, prev_head = pos[:, 0], heading[:, 0]  # [n_agent, 2], [n_agent]
+        # print("pre_pos:",prev_pos[9])
         prev_pos_sample, prev_head_sample = pos[:, 0], heading[:, 0]
 
         out_dict = {
@@ -227,10 +248,8 @@ class TokenProcessor(torch.nn.Module):
             "sampled_heading": [],
         }
 
-        # 修改3: 从第1帧开始，每1帧处理一次 (2Hz数据)
-        for i in range(self.shift, n_step, self.shift):  # [1, 2, 3, ..., n_step-1]
-            # 修改4: 只检查当前帧有效性 (2Hz每帧代表0.5秒)
-            _valid_mask = valid[:, i]  # [n_agent]
+        for i in range(self.shift, n_step, self.shift):  # [5, 10, 15, ..., 90]
+            _valid_mask = valid[:, i - self.shift] & valid[:, i]  # [n_agent]
             _invalid_mask = ~_valid_mask
             out_dict["valid_mask"].append(_valid_mask)
 
@@ -239,7 +258,7 @@ class TokenProcessor(torch.nn.Module):
             gt_contour = gt_contour.unsqueeze(1)  # [n_agent, 1, 4, 2]
 
             # ! tokenize without sampling
-            token_world_gt = transform_to_global( #把token_traj转换到全局坐标系
+            token_world_gt = transform_to_global(
                 pos_local=token_traj.flatten(1, 2),  # [n_agent, n_token*4, 2]
                 head_local=None,
                 pos_now=prev_pos,  # [n_agent, 2]
@@ -257,12 +276,12 @@ class TokenProcessor(torch.nn.Module):
             prev_head[_valid_mask] = torch.arctan2(dxy[:, 1], dxy[:, 0])[_valid_mask]
             prev_pos = pos[:, i].clone()
             prev_pos[_valid_mask] = token_contour_gt.mean(1)[_valid_mask]
-            # add to output dict 
-            out_dict["gt_idx"].append(token_idx_gt) #agent的token用最匹配的轮廓即可 [n_agent,n_step]
-            out_dict["gt_pos"].append(              #[n_agent,a_step,2]
-                prev_pos.masked_fill(_invalid_mask.unsqueeze(1), 0) 
+            # add to output dict
+            out_dict["gt_idx"].append(token_idx_gt)
+            out_dict["gt_pos"].append(
+                prev_pos.masked_fill(_invalid_mask.unsqueeze(1), 0)
             )
-            out_dict["gt_heading"].append(prev_head.masked_fill(_invalid_mask, 0)) #[n_agent,n_step]
+            out_dict["gt_heading"].append(prev_head.masked_fill(_invalid_mask, 0))
 
             # ! tokenize from sampled rollout state
             if num_k == 1:  # K=1 means no sampling
@@ -317,7 +336,7 @@ class TokenProcessor(torch.nn.Module):
             heading[:, i + 1][change_needed] = heading[:, i][change_needed]
         return heading
 
-    def _extrapolate_agent_to_prev_token_step( #确保每个token步都有有效数据
+    def _extrapolate_agent_to_prev_token_step(
         self,
         valid: Tensor,  # [n_agent, n_step]
         pos: Tensor,  # [n_agent, n_step, 2]
@@ -326,20 +345,20 @@ class TokenProcessor(torch.nn.Module):
     ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
         # [n_agent], max will give the first True step
         first_valid_step = torch.max(valid, dim=1).indices
+        mask = first_valid_step == 0
+        first_valid_step[mask] = 2
+        for i, t in enumerate(first_valid_step):  # extrapolate to previous 5th step.
+            n_step_to_extrapolate = t % self.shift
+            if (t == 2) and (not valid[i, 2 - self.shift]):
+                # such that at least one token is valid in the history.
+                n_step_to_extrapolate = self.shift
 
-        for i, t in enumerate(first_valid_step):  # extrapolate to previous step for 2Hz
-            # 修改5: 2Hz数据只需要向前插值到第0帧
-            if t > 0:
-                # 需要插值的步数就是t
-                n_step_to_extrapolate = t
+            if n_step_to_extrapolate > 0:
                 vel[i, t - n_step_to_extrapolate : t] = vel[i, t]
                 valid[i, t - n_step_to_extrapolate : t] = True
                 heading[i, t - n_step_to_extrapolate : t] = heading[i, t]
 
-                # 修改6: 2Hz数据时间间隔为0.5秒
                 for j in range(n_step_to_extrapolate):
-                    # 位置更新: 从后向前推算
-                    # 2Hz数据每帧间隔0.5秒
                     pos[i, t - j - 1] = pos[i, t - j] - vel[i, t] * 0.5
 
         return valid, pos, heading, vel

@@ -53,91 +53,32 @@ def load_metrics_config() -> sim_agents_metrics_pb2.SimAgentMetricsConfig:
 
 @convert_tf_to_torch
 def compute_scenario_metrics_for_bundle(
-    gt_scenario: dict,
+    # config: sim_agents_metrics_pb2.SimAgentMetricsConfig,
+    gt_scenario: dict,   
     scenario_rollouts: dict
-) -> dict:
-    """仅计算ADE和minADE指标"""
-    # 提取特征 - 我们只需要sim_features
-    _, sim_features = metric_features.compute_scenario_rollouts_features(
-        gt_scenario, scenario_rollouts
-    )
-    
-    # ==== Average Displacement Error (ADE) ====
-    # 所有模拟样本的平均位移误差
-    ade_values = sim_features['average_displacement_error']
-    average_displacement_error = torch.mean(ade_values)
-    
-    # ==== Minimum Average Displacement Error (minADE) ====
-    # 每个模拟样本的平均位移误差，然后取最小值
-    min_average_displacement_error = torch.min(ade_values)
-    
-    # 确保值有效，否则使用大值
-    if torch.isnan(average_displacement_error) or torch.isinf(average_displacement_error):
-        average_displacement_error = torch.tensor(1000.0)
-    if torch.isnan(min_average_displacement_error) or torch.isinf(min_average_displacement_error):
-        min_average_displacement_error = torch.tensor(1000.0)
-    
-    return {
-        'average_displacement_error': average_displacement_error.item(),
-        'min_average_displacement_error': min_average_displacement_error.item()
-    }
+) -> sim_agents_metrics_pb2.SimAgentMetrics:
+  """Computes the scenario-level metrics for the given bundle."""
+  # Computes the metric features for log and sim.
 
-
-# def compute_scenario_metrics_for_bundle(
-#     gt_scenario: dict,
-#     scenario_rollouts: dict
-# ) -> dict:
-#     """仅计算ADE和minADE指标"""
-#     # 提取特征 - 我们只需要sim_features
-#     _, sim_features = metric_features.compute_scenario_rollouts_features(
-#         gt_scenario, scenario_rollouts
-#     )
-    
-#     # ==== Average Displacement Error (ADE) ====
-#     # 所有模拟样本的平均位移误差
-#     ade_values = sim_features['average_displacement_error']
-#     average_displacement_error = torch.mean(ade_values)
-    
-#     # ==== Minimum Average Displacement Error (minADE) ====
-#     # 每个模拟样本的平均位移误差，然后取最小值
-#     min_average_displacement_error = torch.min(ade_values)
-    
-#     return {
-#         'average_displacement_error': average_displacement_error.item(),
-#         'min_average_displacement_error': min_average_displacement_error.item()
-#     }
-
-
-
-
-
-# def compute_scenario_metrics_for_bundle(
-#     config: sim_agents_metrics_pb2.SimAgentMetricsConfig,
-#     gt_scenario: dict,
-#     scenario_rollouts: dict
-# ) -> sim_agents_metrics_pb2.SimAgentMetrics:
-#   """Computes the scenario-level metrics for the given bundle."""
-#   # Computes the metric features for log and sim.
-
-#   start_time = time.time()
+  start_time = time.time()
   
 
 
-#   log_features, sim_features, valid_masks = (
-#       metric_features.compute_scenario_rollouts_features(
-#           gt_scenario, scenario_rollouts)
-#     )
-#   #print(f"compute_scenario_rollouts_features time: {time.time() - start_time}")
-#   start_time = time.time()
-#   # ==== Average Displacement Error ====
-#   # This metric is not included in the scoring meta-metric, but we report it
-#   # to have a baseline comparison with existing Behaviour Prediction challenges.
-#   # We report both ADE (averaged over simulations and objects) and minADE
-#   # (averaged over objects, minimum over simulations).
-#   average_displacement_error = torch.mean(
-#       sim_features['average_displacement_error'])
-#   min_average_displacement_error = torch.min(
-#       torch.mean(sim_features['average_displacement_error'], dim=1))
+  log_features, sim_features, valid_masks = (
+      metric_features.compute_scenario_rollouts_features(
+          gt_scenario, scenario_rollouts)
+    )
+  #print(f"compute_scenario_rollouts_features time: {time.time() - start_time}")
+  start_time = time.time()
+  # ==== Average Displacement Error ====
+  # This metric is not included in the scoring meta-metric, but we report it
+  # to have a baseline comparison with existing Behaviour Prediction challenges.
+  # We report both ADE (averaged over simulations and objects) and minADE
+  # (averaged over objects, minimum over simulations).
+  average_displacement_error = torch.mean(
+      sim_features['average_displacement_error'])
+  min_average_displacement_error = torch.min(
+      torch.mean(sim_features['average_displacement_error'], dim=1))
 
 #   # ==== Dynamics features ====
 #   # Compute the log-likelihoods of speed features (first derivatives).
@@ -261,35 +202,35 @@ def compute_scenario_metrics_for_bundle(
 #   #print(f"compute_likelihood time: {time.time() - start_time}")
 
 #   # ==== Meta-metric ====
-#   likelihood_metrics = {
-#       'linear_speed_likelihood': linear_speed_likelihood.item(),
-#       'linear_acceleration_likelihood': linear_accel_likelihood.item(),
-#       'angular_speed_likelihood': angular_speed_likelihood.item(),
-#       'angular_acceleration_likelihood': angular_accel_likelihood.item(),
-#       'distance_to_nearest_object_likelihood': (
-#           distance_to_obj_likelihood.item()
-#       ),
-#       'collision_indication_likelihood': collision_likelihood.item(),
-#       'time_to_collision_likelihood': ttc_likelihood.item(),
-#       'distance_to_road_edge_likelihood': (
-#           distance_to_road_edge_likelihood.item()
-#       ),
-#       'offroad_indication_likelihood': offroad_likelihood.item(),
-#   }
+  likelihood_metrics = {
+    #   'linear_speed_likelihood': linear_speed_likelihood.item(),
+    #   'linear_acceleration_likelihood': linear_accel_likelihood.item(),
+    #   'angular_speed_likelihood': angular_speed_likelihood.item(),
+    #   'angular_acceleration_likelihood': angular_accel_likelihood.item(),
+    #   'distance_to_nearest_object_likelihood': (
+    #       distance_to_obj_likelihood.item()
+    #   ),
+    #   'collision_indication_likelihood': collision_likelihood.item(),
+    #   'time_to_collision_likelihood': ttc_likelihood.item(),
+    #   'distance_to_road_edge_likelihood': (
+    #       distance_to_road_edge_likelihood.item()
+    #   ),
+    #   'offroad_indication_likelihood': offroad_likelihood.item(),
+  }
 
 #   metametric = _compute_metametric(
 #       config, sim_agents_metrics_pb2.SimAgentMetrics(**likelihood_metrics))
 
-#   likelihood_metrics.update({
-#       'metametric':metametric,
-#       'average_displacement_error':average_displacement_error.item(),
-#       'min_average_displacement_error':min_average_displacement_error.item(),
-#       'simulated_collision_rate':simulated_collision_rate.item(),
-#       'simulated_offroad_rate':simulated_offroad_rate.item(),
+  likelihood_metrics.update({
+    #   'metametric':metametric,
+      'average_displacement_error':average_displacement_error.item(),
+      'min_average_displacement_error':min_average_displacement_error.item(),
+    #   'simulated_collision_rate':simulated_collision_rate.item(),
+    #   'simulated_offroad_rate':simulated_offroad_rate.item(),
 
-#   })
+  })
   
-#   return likelihood_metrics
+  return likelihood_metrics
 
 
 @convert_tf_to_torch

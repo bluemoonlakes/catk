@@ -238,8 +238,20 @@ class VectorizedLocalMap(object):
                         line_instances.append(single_line)
                 elif line.geom_type == 'LineString':
                     line_instances.append(line)
+                elif line.geom_type == 'Point':
+                    continue
+                elif line.geom_type == 'GeometryCollection':
+                    for single_geom in line.geoms:
+                        if single_geom.geom_type == 'LineString':
+                            line_instances.append(single_geom)
+                        elif single_geom.geom_type == 'MutiLineString':
+                            for single_line in single_geom.geoms:
+                                line_instances.append(single_line)
+                        elif single_geom.geom_type == 'Point':
+                            continue
                 else:
                     raise NotImplementedError
+            
         return line_instances
 
     def ped_poly_geoms_to_instances(self, ped_geom):
@@ -318,7 +330,9 @@ class VectorizedLocalMap(object):
         return self._one_type_line_geom_to_instances(results)
 
     def centerline_geoms_to_instances(self,geoms_dict):
-        centerline_geoms_list,pts_G = self.union_centerline(geoms_dict)
+        centerline_geoms_list=[]
+        for token,centerline_info in geoms_dict.items():
+            centerline_geoms_list.append(centerline_info['centerline'])
         # vectors_dict = self.centerline_geoms2vec(centerline_geoms_list)
         # import ipdb;ipdb.set_trace()
         return self._one_type_line_geom_to_instances(centerline_geoms_list)

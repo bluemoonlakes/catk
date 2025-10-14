@@ -84,7 +84,6 @@ def preprocess_sample(cur_sample,split='train'):#cur_sample为当前时间的sam
     
     agent_type = np.zeros((len(agent_list)+1), dtype=np.int32)
     mask = np.zeros((len(agent_list)+1,frames), dtype=bool)
-
     for j, sample in enumerate(all_samples):
         if sample is None:
             continue
@@ -106,8 +105,10 @@ def preprocess_sample(cur_sample,split='train'):#cur_sample为当前时间的sam
         if all_samples[i] is not None:
             timestamps[i] = all_samples[i]['timestamp'] / 1e6#有效则覆盖
     dt = timestamps[1:] - timestamps[:-1]
+    valid_mask_velocity = mask[:, 1:] & mask[:, :-1]  # 形状 [n_agents, n_timesteps-1]
     velocity = (position[:, 1:] - position[:, :-1]) / dt[:, np.newaxis, ]
-    velocity = np.where(mask[:, 1:,np.newaxis], velocity, 0)
+    velocity = np.where(valid_mask_velocity[:, :,np.newaxis], velocity, 0)
+    velocity = velocity[...,:2]
     sample_data['agent'] ={}
     sample_data['agent']['type'] = agent_type_list
     sample_data['agent']['valid_mask'] = mask[:,1:]

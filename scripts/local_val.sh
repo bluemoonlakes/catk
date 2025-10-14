@@ -3,8 +3,8 @@ export WANDB_DISABLED=true
 export LOGLEVEL=INFO
 export HYDRA_FULL_ERROR=1
 export TF_CPP_MIN_LOG_LEVEL=2
-export CUDA_VISIBLE_DEVICES=7
-export DATA_ROOT="/data1/lqf/MMSim++/catk/data"
+export WANDB__SERVICE_WAIT=120
+export DATA_ROOT="/inspire/hdd/project/wuliqifa/chenxinyan-240108120066/lizeyu/catk/data/nuscenes_final"
 
 MY_EXPERIMENT="local_val"
 VAL_K=48

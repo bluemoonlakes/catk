@@ -80,467 +80,191 @@ class MetricFeatures:
 	time_to_collision: torch.Tensor
 	distance_to_road_edge: torch.Tensor
 	offroad_per_step: torch.Tensor
+
 def compute_metric_features(
-        simulated_all_trajectories,
-        simulated_val_trajectories,
-        logged_val_trajectories,
-        logged_val_trajectorie_masks,
-        logged_all_trajectories,
-        logged_all_trajectorie_masks,
-        evaluated_object_mask,
-        road_edges,
-        use_log_validity
+		simulated_all_trajectories,     #获取所有agent的完整模拟轨迹
+		simulated_val_trajectories,     #仅获取需要评估的agent的模拟轨迹
+		logged_val_trajectories,        #获取需要评估的agent对应的真实轨迹
+		logged_val_trajectorie_masks,   #获取需要评估的agent对应的真实轨迹掩码
+		logged_all_trajectories,        #获取所有模拟agent对应的真实轨迹
+		logged_all_trajectorie_masks,   #获取所有模拟agent对应的真实轨迹掩码
+		evaluated_object_mask,          #创建一个布尔掩码，长度等于`all_sim_agent_ids`，标记哪些位置是需要评估的agent
+		road_edges,
+		use_log_validity
 ) -> dict:
-    # 时间参数定义
-    HISTORY_FRAMES = 2    # 历史帧数
-    CURRENT_FRAME = 1     # 当前帧
-    FUTURE_FRAMES = 16    # 未来帧数
-    TOTAL_FRAMES = HISTORY_FRAMES + CURRENT_FRAME + FUTURE_FRAMES  # 总帧数=19
-    
-    # 只提取位置特征 (x, y, heading)
-    if simulated_all_trajectories.shape[-1] == 9:
-        simulated_all_trajectories = simulated_all_trajectories[..., [0, 1, 6]]  # x, y, heading
-        simulated_val_trajectories = simulated_val_trajectories[..., [0, 1, 6]]
-    
-    # 只取未来帧用于评估
-    future_start_idx = HISTORY_FRAMES + CURRENT_FRAME  # 未来起始索引=3
-    
-    # 动态确定可用的未来帧数
-    simulated_future_frames = simulated_val_trajectories.shape[-2] - future_start_idx
-    logged_future_frames = logged_val_trajectories.shape[1] - future_start_idx
-    actual_future_frames = min(simulated_future_frames, logged_future_frames, FUTURE_FRAMES)
-    
-    # 初始化默认值
-    n_rollout = simulated_val_trajectories.shape[0]
-    n_agents = logged_val_trajectories.shape[0]
-    ades = torch.full((n_rollout, n_agents), 1000.0,  # 使用大值代替NaN
-                     device=simulated_val_trajectories.device)
-    
-    # 如果有有效的未来帧
-    if actual_future_frames > 0:
-        # 设置未来结束索引
-        future_end_idx = future_start_idx + actual_future_frames
-        
-        # 提取未来帧
-        simulated_val_future = simulated_val_trajectories[..., future_start_idx:future_end_idx, :]
-        logged_val_future = logged_val_trajectories[:, future_start_idx:future_end_idx, :]
-        logged_val_future_masks = logged_val_trajectorie_masks[:, future_start_idx:future_end_idx]
-        
-        # 计算位移误差（只针对未来帧）
-        displacement_error = torch.norm(
-            simulated_val_future[..., 0:2] - 
-            logged_val_future[torch.newaxis, :, :, 0:2],
-            dim=-1
-        )
-        
-        # 创建有效性掩码
-        ade_masks = logged_val_future_masks.unsqueeze(0).repeat(
-            simulated_val_trajectories.shape[0], 1, 1)
-        
-        # 计算有效步数的和（分母）
-        ade_masks_sum = ade_masks.sum(dim=2)
-        
-        # 计算位移误差的和（分子）
-        displacement_sum = torch.sum(torch.where(ade_masks, displacement_error, 0), dim=2)
-        
-        # 安全计算ADE：避免除以零
-        valid_mask = ade_masks_sum > 0
-        ades[valid_mask] = displacement_sum[valid_mask] / ade_masks_sum[valid_mask]
-        
-        # 对于无效位置，保留默认值1000.0
-    
-    # 返回结果
-    return {
-        'average_displacement_error': ades,
-    }
-# def compute_metric_features(
-#         simulated_all_trajectories,
-#         simulated_val_trajectories,
-#         logged_val_trajectories,
-#         logged_val_trajectorie_masks,
-#         logged_all_trajectories,
-#         logged_all_trajectorie_masks,
-#         evaluated_object_mask,
-#         road_edges,
-#         use_log_validity
-# ) -> dict:
-#     # 时间参数定义
-#     HISTORY_FRAMES = 2    # 历史帧数
-#     CURRENT_FRAME = 1     # 当前帧
-#     FUTURE_FRAMES = 16    # 未来帧数
-#     TOTAL_FRAMES = HISTORY_FRAMES + CURRENT_FRAME + FUTURE_FRAMES  # 总帧数=19
-    
-#     # 只提取位置特征 (x, y, heading)
-#     if simulated_all_trajectories.shape[-1] == 9:
-#         simulated_all_trajectories = simulated_all_trajectories[..., [0, 1, 6]]  # x, y, heading
-#         simulated_val_trajectories = simulated_val_trajectories[..., [0, 1, 6]]
-    
-#     # 只取未来帧用于评估
-#     future_start_idx = HISTORY_FRAMES + CURRENT_FRAME  # 未来起始索引=3
-    
-#     # 关键修改：动态确定可用的未来帧数
-#     # 获取模拟轨迹和真实轨迹的未来帧数
-#     simulated_future_frames = simulated_val_trajectories.shape[-2] - future_start_idx
-#     logged_future_frames = logged_val_trajectories.shape[1] - future_start_idx
-    
-#     # 取两者中较小的帧数作为实际使用的未来帧数
-#     actual_future_frames = min(simulated_future_frames, logged_future_frames, FUTURE_FRAMES)
-    
-#     # 设置未来结束索引
-#     future_end_idx = future_start_idx + actual_future_frames
-    
-#     # 提取未来帧
-#     simulated_val_future = simulated_val_trajectories[..., future_start_idx:future_end_idx, :]
-#     logged_val_future = logged_val_trajectories[:, future_start_idx:future_end_idx, :]
-#     logged_val_future_masks = logged_val_trajectorie_masks[:, future_start_idx:future_end_idx]
-    
-#     # 计算位移误差（只针对未来帧）
-#     displacement_error = torch.norm(
-#         simulated_val_future[..., 0:2] - 
-#         logged_val_future[torch.newaxis, :, :, 0:2],
-#         dim=-1
-#     )
-    
-#     # 创建有效性掩码
-#     ade_masks = logged_val_future_masks.unsqueeze(0).repeat(
-#         simulated_val_trajectories.shape[0], 1, 1)
-    
-#     # 计算ADE：仅考虑有效时间步的平均位移误差
-#     # 形状: [n_rollout, n_agents]
-#     ades = torch.sum(torch.where(ade_masks, displacement_error, 0), dim=2) / ade_masks.sum(dim=2)
-    
-#     # 返回结果 - 只保留ADE相关数据
-#     return {
-#         'average_displacement_error': ades,
-#     }
-
-
-
-
-# def compute_metric_features(
-# 		simulated_all_trajectories,
-# 		simulated_val_trajectories,
-# 		logged_val_trajectories,
-# 		logged_val_trajectorie_masks,
-# 		logged_all_trajectories,
-# 		logged_all_trajectorie_masks,
-# 		evaluated_object_mask,
-# 		road_edges,
-# 		use_log_validity
-# ) -> dict:
 	
-# 	if simulated_all_trajectories.shape[-1] == 9:
-# 		simulated_all_trajectories = simulated_all_trajectories[...,[0,1,2,6]]
-# 		simulated_val_trajectories = simulated_val_trajectories[...,[0,1,2,6]]
-# 	if simulated_all_trajectories.shape[-2] == 91:
-# 		simulated_all_trajectories = simulated_all_trajectories[:,:,11:,:]
-# 		simulated_val_trajectories = simulated_val_trajectories[:,:,11:,:]
+	if simulated_all_trajectories.shape[-1] == 9: #最后一维为9则取0，1，2，6(x,y,z,head)
+		simulated_all_trajectories = simulated_all_trajectories[...,[0,1,2,6]]
+		simulated_val_trajectories = simulated_val_trajectories[...,[0,1,2,6]]
+	if simulated_all_trajectories.shape[-2] == 19:#取未来的80步
+		simulated_all_trajectories = simulated_all_trajectories[:,:,3:,:]
+		simulated_val_trajectories = simulated_val_trajectories[:,:,3:,:]
 
-# 	logged_all_trajectories_future = logged_all_trajectories[:,11:,:]
-# 	logged_all_trajectories_future_masks = logged_all_trajectorie_masks[:,11:]
-# 	logged_val_trajectories_future_masks = logged_val_trajectorie_masks[:,11:]
+	logged_all_trajectories_future = logged_all_trajectories[:,3:,:]
+	logged_all_trajectories_future_masks = logged_all_trajectorie_masks[:,3:]
+	logged_val_trajectories_future_masks = logged_val_trajectorie_masks[:,3:]
 
-# 	if use_log_validity:
-# 		valid_mask = logged_all_trajectories_future_masks
-# 	else:
-# 		valid_mask = torch.ones_like(logged_all_trajectories_future_masks).bool()
+	if use_log_validity:
+		valid_mask = logged_all_trajectories_future_masks
+	else:
+		valid_mask = torch.ones_like(logged_all_trajectories_future_masks).bool()
+	# print(logged_all_trajectories[:,:3,[0,1,2,6]].unsqueeze(0).repeat(simulated_all_trajectories.shape[0],1,1,1))
+	# print(logged_all_trajectories[:,:3,[0,1,2,6]].unsqueeze(0).repeat(simulated_all_trajectories.shape[0],1,1,1).size())
+	# print(simulated_all_trajectories)
+	# print(simulated_all_trajectories.size())
+	#历史真实轨迹和未来模拟轨迹的拼接 形成完整轨迹
+	simulated_all_trajectories_with_gt_history = torch.cat([logged_all_trajectories[:,:3,[0,1,2,6]].unsqueeze(0).repeat(simulated_all_trajectories.shape[0],1,1,1), simulated_all_trajectories],dim=-2)
+	simulated_val_trajectories_with_gt_history = torch.cat([logged_val_trajectories[:,:3,[0,1,2,6]].unsqueeze(0).repeat(simulated_val_trajectories.shape[0],1,1,1), simulated_val_trajectories],dim=-2)
+ 
+	displacement_error = torch.norm(simulated_val_trajectories_with_gt_history[...,0:3] - logged_val_trajectories[torch.newaxis,:,:,0:3], dim=-1)
+	ade_masks = logged_val_trajectorie_masks.unsqueeze(0).repeat(simulated_val_trajectories.shape[0],1,1)
+	ades = torch.sum(torch.where(ade_masks, displacement_error, 0), dim=-1) / ade_masks.sum(dim=-1)
 
-	
-# 	simulated_all_trajectories_with_gt_history = torch.cat([logged_all_trajectories[:,:11,[0,1,2,6]].unsqueeze(0).repeat(simulated_all_trajectories.shape[0],1,1,1), simulated_all_trajectories],dim=-2)
-# 	simulated_val_trajectories_with_gt_history = torch.cat([logged_val_trajectories[:,:11,[0,1,2,6]].unsqueeze(0).repeat(simulated_val_trajectories.shape[0],1,1,1), simulated_val_trajectories],dim=-2)
-
-# 	displacement_error = torch.norm(simulated_val_trajectories_with_gt_history[...,0:3] - logged_val_trajectories[torch.newaxis,:,:,0:3], dim=-1)
-# 	ade_masks = logged_val_trajectorie_masks.unsqueeze(0).repeat(simulated_val_trajectories.shape[0],1,1)
-# 	ades = torch.sum(torch.where(ade_masks, displacement_error, 0), dim=-1) / ade_masks.sum(dim=-1)
-
-	
-
-# 	# Kinematics-related features, i.e. speed and acceleration, both linear and
-# 	# angular. These feature are computed as finite differences of the objects
-# 	# position, which makes the first step invalid. We prepend the history steps
-# 	# so that this first simulation step has a valid difference too.
-# 	linear_speed, linear_accel, angular_speed, angular_accel = (
-# 			trajectory_features.compute_kinematic_features(
-# 					simulated_val_trajectories_with_gt_history,
-# 					seconds_per_step=submission_specs.STEP_DURATION_SECONDS))
-# 	linear_speed = linear_speed[:,:,11:]
-# 	linear_accel = linear_accel[:,:,11:]
-# 	angular_speed = angular_speed[:,:,11:]
-# 	angular_accel = angular_accel[:,:,11:]
-# 	speed_validity, acceleration_validity = trajectory_features.compute_kinematic_validity(logged_val_trajectories_future_masks)
+	# print('ades:',ades)
+	# print('mask:',ade_masks.sum(dim=-1))
+	# # Kinematics-related features, i.e. speed and acceleration, both linear and
+	# # angular. These feature are computed as finite differences of the objects
+	# # position, which makes the first step invalid. We prepend the history steps
+	# # so that this first simulation step has a valid difference too.
+	# linear_speed, linear_accel, angular_speed, angular_accel = (
+	# 		trajectory_features.compute_kinematic_features(
+	# 				simulated_val_trajectories_with_gt_history,
+	# 				seconds_per_step=submission_specs.STEP_DURATION_SECONDS))
+	# linear_speed = linear_speed[:,:,11:]
+	# linear_accel = linear_accel[:,:,11:]
+	# angular_speed = angular_speed[:,:,11:]
+	# angular_accel = angular_accel[:,:,11:]
+	# speed_validity, acceleration_validity = trajectory_features.compute_kinematic_validity(logged_val_trajectories_future_masks)
 
 
-# 	# Interactive features are computed between all simulated objects, but only
-# 	# scored for evaluated objects.
-# 	distances_to_objects = (
-# 			interaction_features.compute_distance_to_nearest_object(
-# 					boxes=torch.cat([simulated_all_trajectories[...,0:3], logged_all_trajectories_future[...,3:6].squeeze(0).repeat(simulated_all_trajectories.shape[0],1,1,1), simulated_all_trajectories[...,[3]]],dim=-1),
-# 					valid=valid_mask,
-# 					evaluated_object_mask=evaluated_object_mask
-# 					))
+	# # Interactive features are computed between all simulated objects, but only
+	# # scored for evaluated objects.
+	# distances_to_objects = (
+	# 		interaction_features.compute_distance_to_nearest_object(
+	# 				boxes=torch.cat([simulated_all_trajectories[...,0:3], logged_all_trajectories_future[...,3:6].squeeze(0).repeat(simulated_all_trajectories.shape[0],1,1,1), simulated_all_trajectories[...,[3]]],dim=-1),
+	# 				valid=valid_mask,
+	# 				evaluated_object_mask=evaluated_object_mask
+	# 				))
 
-# 	is_colliding_per_step = torch.less(
-# 			distances_to_objects, interaction_features.COLLISION_DISTANCE_THRESHOLD)
+	# is_colliding_per_step = torch.less(
+	# 		distances_to_objects, interaction_features.COLLISION_DISTANCE_THRESHOLD)
 
-# 	times_to_collision = (
-# 			interaction_features.compute_time_to_collision_with_object_in_front(
-# 					center_x=simulated_all_trajectories_with_gt_history[...,0],
-# 					center_y=simulated_all_trajectories_with_gt_history[...,1],
-# 					length=logged_all_trajectories_future[...,3].squeeze(0).repeat(simulated_all_trajectories.shape[0],1,1),
-# 					width=logged_all_trajectories_future[...,4].squeeze(0).repeat(simulated_all_trajectories.shape[0],1,1),
-# 					heading=simulated_all_trajectories_with_gt_history[...,3],
-# 					valid=valid_mask,
-# 					evaluated_object_mask=evaluated_object_mask,
-# 					seconds_per_step=submission_specs.STEP_DURATION_SECONDS,
-# 			)
-# 	)
+	# times_to_collision = (
+	# 		interaction_features.compute_time_to_collision_with_object_in_front(
+	# 				center_x=simulated_all_trajectories_with_gt_history[...,0],
+	# 				center_y=simulated_all_trajectories_with_gt_history[...,1],
+	# 				length=logged_all_trajectories_future[...,3].squeeze(0).repeat(simulated_all_trajectories.shape[0],1,1),
+	# 				width=logged_all_trajectories_future[...,4].squeeze(0).repeat(simulated_all_trajectories.shape[0],1,1),
+	# 				heading=simulated_all_trajectories_with_gt_history[...,3],
+	# 				valid=valid_mask,
+	# 				evaluated_object_mask=evaluated_object_mask,
+	# 				seconds_per_step=submission_specs.STEP_DURATION_SECONDS,
+	# 		)
+	# )
 
-# 	start_time = time.time()
+	# start_time = time.time()
 
-# 	distances_to_road_edge = map_metric_features.compute_distance_to_road_edge(
-# 			boxes=torch.cat([simulated_all_trajectories[...,0:3], logged_all_trajectories_future[...,3:6].squeeze(0).repeat(simulated_all_trajectories.shape[0],1,1,1), simulated_all_trajectories[...,[3]]],dim=-1),
-# 			valid=valid_mask,
-# 			evaluated_object_mask=evaluated_object_mask,
-# 			road_edge_polylines=road_edges,
-# 	)
-# 	#print(f"compute_distance_to_road_edge time: {time.time() - start_time}")
-# 	is_offroad_per_step = torch.greater(
-# 			distances_to_road_edge, map_metric_features.OFFROAD_DISTANCE_THRESHOLD
-# 	)
+	# distances_to_road_edge = map_metric_features.compute_distance_to_road_edge(
+	# 		boxes=torch.cat([simulated_all_trajectories[...,0:3], logged_all_trajectories_future[...,3:6].squeeze(0).repeat(simulated_all_trajectories.shape[0],1,1,1), simulated_all_trajectories[...,[3]]],dim=-1),
+	# 		valid=valid_mask,
+	# 		evaluated_object_mask=evaluated_object_mask,
+	# 		road_edge_polylines=road_edges,
+	# )
+	# #print(f"compute_distance_to_road_edge time: {time.time() - start_time}")
+	# is_offroad_per_step = torch.greater(
+	# 		distances_to_road_edge, map_metric_features.OFFROAD_DISTANCE_THRESHOLD
+	# )
 
-# 	# Pack into `MetricFeatures`, also adding a batch dimension of 1 (except for
-# 	# `object_id`).
-# 	return {
-# 			'average_displacement_error':ades,
-# 			'linear_speed':linear_speed,
-# 			'linear_acceleration':linear_accel,
-# 			'angular_speed':angular_speed,
-# 			'angular_acceleration':angular_accel,
-# 			'distance_to_nearest_object':distances_to_objects,
-# 			'collision_per_step':is_colliding_per_step,
-# 			'time_to_collision':times_to_collision,
-# 			'distance_to_road_edge':distances_to_road_edge,
-# 			'offroad_per_step':is_offroad_per_step,
-# 			'speed_validity':speed_validity,
-# 			'acceleration_validity':acceleration_validity
-# 	}
+	# # Pack into `MetricFeatures`, also adding a batch dimension of 1 (except for
+	# # `object_id`).
+	return {
+			'average_displacement_error':ades,
+			# 'linear_speed':linear_speed,
+			# 'linear_acceleration':linear_accel,
+			# 'angular_speed':angular_speed,
+			# 'angular_acceleration':angular_accel,
+			# 'distance_to_nearest_object':distances_to_objects,
+			# 'collision_per_step':is_colliding_per_step,
+			# 'time_to_collision':times_to_collision,
+			# 'distance_to_road_edge':distances_to_road_edge,
+			# 'offroad_per_step':is_offroad_per_step,
+			# 'speed_validity':speed_validity,
+			# 'acceleration_validity':acceleration_validity
+	}
+
 
 def compute_scenario_rollouts_features(
-        gt_scenario: dict,
-        scenario_rollouts: dict
+		gt_scenario: dict,
+		scenario_rollouts: dict
 ) -> tuple[dict, dict]:
-    """计算真实场景和模拟场景的特征"""
-    # 时间参数定义
-    HISTORY_FRAMES = 2    # 历史帧数
-    CURRENT_FRAME = 1     # 当前帧
-    FUTURE_FRAMES = 16    # 未来帧数
-    TOTAL_FRAMES = HISTORY_FRAMES + CURRENT_FRAME + FUTURE_FRAMES  # 总帧数=19
-    
-    # 提取关键数据
-    all_agent_ids = gt_scenario['object_ids']
-    all_sim_agent_ids = gt_scenario['sim_agent_ids']
-    evaluated_sim_agent_ids = gt_scenario['predict_agent_ids']
-    pred_agent_ids = scenario_rollouts['agent_id']
-    rollout_trajectories = scenario_rollouts['simulated_states']
-    gt_trajectories = gt_scenario['tracks']
+	"""Computes the metrics features for both logged and simulated scenarios.
 
-    # 确保轨迹长度正确（改为警告而非断言）
-    if gt_trajectories.shape[1] != TOTAL_FRAMES:
-        print(f"Warning: GT轨迹应为{TOTAL_FRAMES}帧，实际为{gt_trajectories.shape[1]}帧")
-    if rollout_trajectories.shape[2] != FUTURE_FRAMES:
-        print(f"Warning: 模拟轨迹应为{FUTURE_FRAMES}帧，实际为{rollout_trajectories.shape[2]}帧")
+	Args:
+		scenario: The `Scenario` loaded from WOMD.
+		scenario_rollouts: The collection of joint scenes from simulation.
 
-    # 处理非评估代理
-    non_evaluated_sim_agent_ids = all_sim_agent_ids[~torch.isin(all_sim_agent_ids, evaluated_sim_agent_ids)]
-    all_sim_agent_ids = torch.cat([evaluated_sim_agent_ids, non_evaluated_sim_agent_ids])
-    
-    # 对齐索引
-    _, pred2_all_sim_indices = torch.where(all_sim_agent_ids.unsqueeze(1) == pred_agent_ids.unsqueeze(0))
-    _, pred2_val_sim_indices = torch.where(evaluated_sim_agent_ids.unsqueeze(1) == pred_agent_ids.unsqueeze(0))
-    _, gt2_all_sim_indices = torch.where(all_sim_agent_ids.unsqueeze(1) == all_agent_ids.unsqueeze(0))
-    _, gt2_val_sim_indices = torch.where(evaluated_sim_agent_ids.unsqueeze(1) == all_agent_ids.unsqueeze(0))
-    
-    # 如果匹配失败，使用默认值
-    if len(pred2_all_sim_indices) == 0:
-        pred2_all_sim_indices = torch.arange(len(all_sim_agent_ids), device=all_sim_agent_ids.device)
-    if len(gt2_all_sim_indices) == 0:
-        gt2_all_sim_indices = torch.arange(len(all_agent_ids), device=all_agent_ids.device)
-    
-    # 提取轨迹数据
-    simulated_all_trajectories = rollout_trajectories[:, pred2_all_sim_indices]
-    simulated_val_trajectories = rollout_trajectories[:, pred2_val_sim_indices]
-    logged_all_trajectories = gt_trajectories[gt2_all_sim_indices]
-    logged_all_trajectorie_masks = gt_scenario['track_masks'][gt2_all_sim_indices]
-    logged_val_trajectories = gt_trajectories[gt2_val_sim_indices]
-    logged_val_trajectorie_masks = gt_scenario['track_masks'][gt2_val_sim_indices]
-    evaluated_object_mask = torch.isin(all_sim_agent_ids, evaluated_sim_agent_ids)
-    
-    # 计算真实轨迹特征 - 只计算ADE相关
-    log_features = compute_metric_features(
-        logged_all_trajectories.unsqueeze(0), 
-        logged_val_trajectories.unsqueeze(0),
-        logged_val_trajectories,
-        logged_val_trajectorie_masks,
-        logged_all_trajectories,
-        logged_all_trajectorie_masks,
-        evaluated_object_mask,
-        gt_scenario['road_edges'],
-        True
-    )
-    
-    # 计算模拟轨迹特征 - 只计算ADE相关
-    sim_features = compute_metric_features(
-        simulated_all_trajectories,
-        simulated_val_trajectories,
-        logged_val_trajectories,
-        logged_val_trajectorie_masks,
-        logged_all_trajectories,
-        logged_all_trajectorie_masks,
-        evaluated_object_mask,
-        gt_scenario['road_edges'],
-        False
-    ) 
-    
-    # 返回结果 - 只保留ADE相关特征
-    return log_features, sim_features
-# def compute_scenario_rollouts_features(
-#         gt_scenario: dict,
-#         scenario_rollouts: dict
-# ) -> tuple[dict, dict]:
-#     """计算真实场景和模拟场景的特征"""
-#     # 时间参数定义
-#     HISTORY_FRAMES = 2    # 历史帧数
-#     CURRENT_FRAME = 1     # 当前帧
-#     FUTURE_FRAMES = 16    # 未来帧数
-#     TOTAL_FRAMES = HISTORY_FRAMES + CURRENT_FRAME + FUTURE_FRAMES  # 总帧数=19
-    
-#     # 提取关键数据
-#     all_agent_ids = gt_scenario['object_ids']
-#     all_sim_agent_ids = gt_scenario['sim_agent_ids']
-#     evaluated_sim_agent_ids = gt_scenario['predict_agent_ids']
-#     pred_agent_ids = scenario_rollouts['agent_id']
-#     rollout_trajectories = scenario_rollouts['simulated_states']
-#     gt_trajectories = gt_scenario['tracks']
+	Returns:
+		Two `MetricFeatures`, the first one from logged data with n_samples=1 and
+		the second from simulation with n_samples=`submission_specs.N_ROLLOUTS`.
+	"""
 
-#     # 确保轨迹长度正确
-#     assert gt_trajectories.shape[1] == TOTAL_FRAMES, \
-#         f"真实轨迹应为{TOTAL_FRAMES}帧，实际为{gt_trajectories.shape[1]}帧"
-#     assert rollout_trajectories.shape[2] == FUTURE_FRAMES, \
-#         f"模拟轨迹应为{FUTURE_FRAMES}帧，实际为{rollout_trajectories.shape[2]}帧"
+	#assert (gt_scenario['sim_agent_index'] == torch.tensor(scenario_rollouts['agent_id'])).all()
 
-#     # 处理非评估代理
-#     non_evaluated_sim_agent_ids = all_sim_agent_ids[~torch.isin(all_sim_agent_ids, evaluated_sim_agent_ids)]
-#     all_sim_agent_ids = torch.cat([evaluated_sim_agent_ids, non_evaluated_sim_agent_ids])
-    
-#     # 对齐索引
-#     _, pred2_all_sim_indices = torch.where(all_sim_agent_ids.unsqueeze(1) == pred_agent_ids.unsqueeze(0))
-#     _, pred2_val_sim_indices = torch.where(evaluated_sim_agent_ids.unsqueeze(1) == pred_agent_ids.unsqueeze(0))
-#     _, gt2_all_sim_indices = torch.where(all_sim_agent_ids.unsqueeze(1) == all_agent_ids.unsqueeze(0))
-#     _, gt2_val_sim_indices = torch.where(evaluated_sim_agent_ids.unsqueeze(1) == all_agent_ids.unsqueeze(0))
+	all_agent_ids = gt_scenario['object_ids']
+	all_sim_agent_ids = gt_scenario['sim_agent_ids']
+	evaluated_sim_agent_ids = gt_scenario['predict_agent_ids']
+	pred_agent_ids = scenario_rollouts['agent_id']
+	rollout_trajectories = scenario_rollouts['simulated_states']
+	gt_trajectories = gt_scenario['tracks']
 
-#     # 提取轨迹数据
-#     simulated_all_trajectories = rollout_trajectories[:, pred2_all_sim_indices]
-#     simulated_val_trajectories = rollout_trajectories[:, pred2_val_sim_indices]
-#     logged_all_trajectories = gt_trajectories[gt2_all_sim_indices]
-#     logged_all_trajectorie_masks = gt_scenario['track_masks'][gt2_all_sim_indices]
-#     logged_val_trajectories = gt_trajectories[gt2_val_sim_indices]
-#     logged_val_trajectorie_masks = gt_scenario['track_masks'][gt2_val_sim_indices]
-#     evaluated_object_mask = torch.isin(all_sim_agent_ids, evaluated_sim_agent_ids)
-    
-#     # 计算真实轨迹特征 - 只计算ADE相关
-#     log_features = compute_metric_features(
-#         logged_all_trajectories.unsqueeze(0), 
-#         logged_val_trajectories.unsqueeze(0),
-#         logged_val_trajectories,
-#         logged_val_trajectorie_masks,
-#         logged_all_trajectories,
-#         logged_all_trajectorie_masks,
-#         evaluated_object_mask,
-#         gt_scenario['road_edges'],
-#         True
-#     )
-    
-#     # 计算模拟轨迹特征 - 只计算ADE相关
-#     sim_features = compute_metric_features(
-#         simulated_all_trajectories,
-#         simulated_val_trajectories,
-#         logged_val_trajectories,
-#         logged_val_trajectorie_masks,
-#         logged_all_trajectories,
-#         logged_all_trajectorie_masks,
-#         evaluated_object_mask,
-#         gt_scenario['road_edges'],
-#         False
-#     ) 
-    
-#     # 返回结果 - 只保留ADE相关特征
-#     return log_features, sim_features
+	non_evaluated_sim_agent_ids = all_sim_agent_ids[~torch.isin(all_sim_agent_ids, evaluated_sim_agent_ids)]
 
-# def compute_scenario_rollouts_features(
-# 		gt_scenario: dict,
-# 		scenario_rollouts: dict
-# ) -> tuple[dict, dict]:
-# 	"""Computes the metrics features for both logged and simulated scenarios.
+	all_sim_agent_ids = torch.cat([evaluated_sim_agent_ids, non_evaluated_sim_agent_ids])
+	_, pred2_all_sim_indices = torch.where(all_sim_agent_ids.unsqueeze(1) == pred_agent_ids.unsqueeze(0))
+	_, pred2_val_sim_indices = torch.where(evaluated_sim_agent_ids.unsqueeze(1) == pred_agent_ids.unsqueeze(0))
+	_, gt2_all_sim_indices = torch.where(all_sim_agent_ids.unsqueeze(1) == all_agent_ids.unsqueeze(0))
+	_, gt2_val_sim_indices = torch.where(evaluated_sim_agent_ids.unsqueeze(1) == all_agent_ids.unsqueeze(0))
 
-# 	Args:
-# 		scenario: The `Scenario` loaded from WOMD.
-# 		scenario_rollouts: The collection of joint scenes from simulation.
+	simulated_all_trajectories = rollout_trajectories[:, pred2_all_sim_indices]
+	simulated_val_trajectories = rollout_trajectories[:, pred2_val_sim_indices]
+	logged_all_trajectories = gt_trajectories[gt2_all_sim_indices]
+	logged_all_trajectorie_masks = gt_scenario['track_masks'][gt2_all_sim_indices]
+	logged_val_trajectories = gt_trajectories[gt2_val_sim_indices]
+	logged_val_trajectorie_masks = gt_scenario['track_masks'][gt2_val_sim_indices]
+	evaluated_object_mask = torch.isin(all_sim_agent_ids, evaluated_sim_agent_ids)
+	# print(rollout_trajectories.size())
+	# print(gt_trajectories.size())
+	# print(gt_scenario['track_masks'].size())
+	# log_features = compute_metric_features(
+	# 	logged_all_trajectories.unsqueeze(0), logged_val_trajectories.unsqueeze(0), logged_val_trajectories, logged_val_trajectorie_masks, logged_all_trajectories, logged_all_trajectorie_masks, evaluated_object_mask, gt_scenario['road_edges'],True)
+	log_features = compute_metric_features(
+		rollout_trajectories, rollout_trajectories, gt_trajectories, gt_scenario['track_masks'], gt_trajectories, gt_scenario['track_masks'], evaluated_object_mask, gt_scenario['road_edges'],True)
 
-# 	Returns:
-# 		Two `MetricFeatures`, the first one from logged data with n_samples=1 and
-# 		the second from simulation with n_samples=`submission_specs.N_ROLLOUTS`.
-# 	"""
+	segment_num = 1
+	sim_features = []
+	for i in range(32//segment_num):
+		# sim_features.append(compute_metric_features(
+		# 	rollout_trajectories[i*segment_num:(i+1)*segment_num], rollout_trajectories[i*segment_num:(i+1)*segment_num], logged_val_trajectories, logged_val_trajectorie_masks, logged_all_trajectories, logged_all_trajectorie_masks, evaluated_object_mask, gt_scenario['road_edges'],False)) 
+		sim_features.append(compute_metric_features(
+			rollout_trajectories[i*segment_num:(i+1)*segment_num], rollout_trajectories[i*segment_num:(i+1)*segment_num], logged_val_trajectories, logged_val_trajectorie_masks, logged_all_trajectories, logged_all_trajectorie_masks, evaluated_object_mask, gt_scenario['road_edges'],False)) 
 
-# 	#assert (gt_scenario['sim_agent_index'] == torch.tensor(scenario_rollouts['agent_id'])).all()
+	all_sim_feature = {
+			'average_displacement_error':[],
+			# 'linear_speed':[],
+			# 'linear_acceleration':[],
+			# 'angular_speed':[],
+			# 'angular_acceleration':[],
+			# 'distance_to_nearest_object':[],
+			# 'collision_per_step':[],
+			# 'time_to_collision':[],
+			# 'distance_to_road_edge':[],
+			# 'offroad_per_step':[],
+	}
+	for sim_feature in sim_features:
+		for key in all_sim_feature.keys():
+			all_sim_feature[key].append(sim_feature[key])
+	all_sim_feature = {key:torch.cat(value,dim=0) for key, value in all_sim_feature.items()}
+	# all_sim_feature['speed_validity'] = sim_features[0]['speed_validity']
+	# all_sim_feature['acceleration_validity'] = sim_features[0]['acceleration_validity']
 
-# 	all_agent_ids = gt_scenario['object_ids']
-# 	all_sim_agent_ids = gt_scenario['sim_agent_ids']
-# 	evaluated_sim_agent_ids = gt_scenario['predict_agent_ids']
-# 	pred_agent_ids = scenario_rollouts['agent_id']
-# 	rollout_trajectories = scenario_rollouts['simulated_states']
-# 	gt_trajectories = gt_scenario['tracks']
-
-# 	non_evaluated_sim_agent_ids = all_sim_agent_ids[~torch.isin(all_sim_agent_ids, evaluated_sim_agent_ids)]
-
-# 	all_sim_agent_ids = torch.cat([evaluated_sim_agent_ids, non_evaluated_sim_agent_ids])
-# 	_, pred2_all_sim_indices = torch.where(all_sim_agent_ids.unsqueeze(1) == pred_agent_ids.unsqueeze(0))
-# 	_, pred2_val_sim_indices = torch.where(evaluated_sim_agent_ids.unsqueeze(1) == pred_agent_ids.unsqueeze(0))
-# 	_, gt2_all_sim_indices = torch.where(all_sim_agent_ids.unsqueeze(1) == all_agent_ids.unsqueeze(0))
-# 	_, gt2_val_sim_indices = torch.where(evaluated_sim_agent_ids.unsqueeze(1) == all_agent_ids.unsqueeze(0))
-
-# 	simulated_all_trajectories = rollout_trajectories[:, pred2_all_sim_indices]
-# 	simulated_val_trajectories = rollout_trajectories[:, pred2_val_sim_indices]
-# 	logged_all_trajectories = gt_trajectories[gt2_all_sim_indices]
-# 	logged_all_trajectorie_masks = gt_scenario['track_masks'][gt2_all_sim_indices]
-# 	logged_val_trajectories = gt_trajectories[gt2_val_sim_indices]
-# 	logged_val_trajectorie_masks = gt_scenario['track_masks'][gt2_val_sim_indices]
-# 	evaluated_object_mask = torch.isin(all_sim_agent_ids, evaluated_sim_agent_ids)
-	
-# 	log_features = compute_metric_features(
-# 		logged_all_trajectories.unsqueeze(0), logged_val_trajectories.unsqueeze(0), logged_val_trajectories, logged_val_trajectorie_masks, logged_all_trajectories, logged_all_trajectorie_masks, evaluated_object_mask, gt_scenario['road_edges'],True)
-	
-# 	segment_num = 1
-# 	sim_features = []
-# 	for i in range(32//segment_num):
-# 		sim_features.append(compute_metric_features(
-# 			simulated_all_trajectories[i*segment_num:(i+1)*segment_num], simulated_val_trajectories[i*segment_num:(i+1)*segment_num], logged_val_trajectories, logged_val_trajectorie_masks, logged_all_trajectories, logged_all_trajectorie_masks, evaluated_object_mask, gt_scenario['road_edges'],False)) 
-# 	all_sim_feature = {
-# 			'average_displacement_error':[],
-# 			'linear_speed':[],
-# 			'linear_acceleration':[],
-# 			'angular_speed':[],
-# 			'angular_acceleration':[],
-# 			'distance_to_nearest_object':[],
-# 			'collision_per_step':[],
-# 			'time_to_collision':[],
-# 			'distance_to_road_edge':[],
-# 			'offroad_per_step':[],
-# 	}
-# 	for sim_feature in sim_features:
-# 		for key in all_sim_feature.keys():
-# 			all_sim_feature[key].append(sim_feature[key])
-# 	all_sim_feature = {key:torch.cat(value,dim=0) for key, value in all_sim_feature.items()}
-# 	all_sim_feature['speed_validity'] = sim_features[0]['speed_validity']
-# 	all_sim_feature['acceleration_validity'] = sim_features[0]['acceleration_validity']
-
-# 	return log_features, all_sim_feature, logged_val_trajectorie_masks[:,11:]
+	return log_features, all_sim_feature, logged_val_trajectorie_masks[:,11:]

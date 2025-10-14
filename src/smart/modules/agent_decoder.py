@@ -459,12 +459,11 @@ class SMARTAgentDecoder(nn.Module):
         sampling_scheme: DictConfig,
     ) -> Dict[str, torch.Tensor]:
         n_agent = tokenized_agent["valid_mask"].shape[0]
-        n_step_future_2hz = self.num_future_steps
-        step_current_2hz = self.num_historical_steps - 1
-        
-        # 获取最大有效步数
-        max_steps = tokenized_agent["gt_pos_raw"].shape[1]
-        
+        n_step_future_10hz = 80
+        n_step_future_2hz = 16
+        step_current_10hz = 10
+        step_current_2hz = 2
+
         pos_a = tokenized_agent["gt_pos"][:, :step_current_2hz].clone()
         head_a = tokenized_agent["gt_heading"][:, :step_current_2hz].clone()
         head_vector_a = torch.stack([head_a.cos(), head_a.sin()], dim=-1)
@@ -490,29 +489,15 @@ class SMARTAgentDecoder(nn.Module):
             agent_shape=tokenized_agent["shape"],
             inference=True,
         )
-
-        if not self.training:
-            pred_traj_2hz = torch.zeros(
-                [n_agent, n_step_future_2hz, 2], dtype=pos_a.dtype, device=pos_a.device
-            )
-            pred_head_2hz = torch.zeros(
-                [n_agent, n_step_future_2hz], dtype=pos_a.dtype, device=pos_a.device
-            )
-
         pred_valid = tokenized_agent["valid_mask"].clone()
         next_token_logits_list = []
         next_token_action_list = []
         feat_a_t_dict = {}
-        for t in range(n_step_future_2hz):
-            t_now = step_current_2hz - 1 + t
-            n_step = t_now + 1
-            
-            # 确保索引在有效范围内
-            if n_step >= max_steps:
-                # 当超出范围时跳过或使用默认值
-                continue
-
-            if t == 0:
+        for t in range(n_step_future_2hz):  # 0 -> 15
+            t_now = step_current_2hz - 1 + t  # 1 -> 16
+            n_step = t_now + 1  # 2 -> 17
+            # print("t_now:",t_now)
+            if t == 0:  # init
                 hist_step = step_current_2hz
                 batch_s = torch.cat(
                     [
@@ -550,33 +535,37 @@ class SMARTAgentDecoder(nn.Module):
                 )
                 edge_index_t[1] = (edge_index_t[1] + 1) // n_step - 1
 
+            # In the inference stage, we only infer the current stage for recurrent
             edge_index_pl2a, r_pl2a = self.build_map2agent_edge(
-                pos_pl=map_feature["position"],
-                orient_pl=map_feature["orientation"],
-                pos_a=pos_a[:, -hist_step:],
-                head_a=head_a[:, -hist_step:],
-                head_vector_a=head_vector_a[:, -hist_step:],
-                mask=inference_mask[:, -hist_step:],
-                batch_s=batch_s,
-                batch_pl=batch_pl,
+                pos_pl=map_feature["position"],  # [n_pl, 2]
+                orient_pl=map_feature["orientation"],  # [n_pl]
+                pos_a=pos_a[:, -hist_step:],  # [n_agent, hist_step, 2]
+                head_a=head_a[:, -hist_step:],  # [n_agent, hist_step]
+                head_vector_a=head_vector_a[:, -hist_step:],  # [n_agent, hist_step, 2]
+                mask=inference_mask[:, -hist_step:],  # [n_agent, hist_step]
+                batch_s=batch_s,  # [n_agent*hist_step]
+                batch_pl=batch_pl,  # [n_pl*hist_step]
             )
             edge_index_a2a, r_a2a = self.build_interaction_edge(
-                pos_a=pos_a[:, -hist_step:],
-                head_a=head_a[:, -hist_step:],
-                head_vector_a=head_vector_a[:, -hist_step:],
-                batch_s=batch_s,
-                mask=inference_mask[:, -hist_step:],
+                pos_a=pos_a[:, -hist_step:],  # [n_agent, hist_step, 2]
+                head_a=head_a[:, -hist_step:],  # [n_agent, hist_step]
+                head_vector_a=head_vector_a[:, -hist_step:],  # [n_agent, hist_step, 2]
+                batch_s=batch_s,  # [n_agent*hist_step]
+                mask=inference_mask[:, -hist_step:],  # [n_agent, hist_step]
             )
 
+            # ! attention layers
             for i in range(self.num_layers):
+                # [n_agent, n_step, hidden_dim]
                 _feat_temporal = feat_a if i == 0 else feat_a_t_dict[i]
 
-                if t == 0:
+                if t == 0:  # init, process hist_step together
                     _feat_temporal = self.t_attn_layers[i](
                         _feat_temporal.flatten(0, 1), r_t, edge_index_t
                     ).view(n_agent, n_step, -1)
                     _feat_temporal = _feat_temporal.transpose(0, 1).flatten(0, 1)
 
+                    # [hist_step*n_pl, hidden_dim]
                     _feat_map = (
                         map_feature["pt_token"]
                         .unsqueeze(0)
@@ -593,17 +582,22 @@ class SMARTAgentDecoder(nn.Module):
                     _feat_temporal = _feat_temporal.view(n_step, n_agent, -1).transpose(
                         0, 1
                     )
-                    feat_a_now = _feat_temporal[:, -1]
+                    feat_a_now = _feat_temporal[:, -1]  # [n_agent, hidden_dim]
 
                     if i + 1 < self.num_layers:
                         feat_a_t_dict[i + 1] = _feat_temporal
 
-                else:
+                else:  # process one step
                     feat_a_now = self.t_attn_layers[i](
                         (_feat_temporal.flatten(0, 1), _feat_temporal[:, -1]),
                         r_t,
                         edge_index_t,
                     )
+                    # * give same results as below, but more efficient
+                    # feat_a_now = self.t_attn_layers[i](
+                    #     _feat_temporal.flatten(0, 1), r_t, edge_index_t
+                    # ).view(n_agent, n_step, -1)[:, -1]
+
                     feat_a_now = self.pt2a_attn_layers[i](
                         (map_feature["pt_token"], feat_a_now), r_pl2a, edge_index_pl2a
                     )
@@ -611,71 +605,70 @@ class SMARTAgentDecoder(nn.Module):
                         feat_a_now, r_a2a, edge_index_a2a
                     )
 
+                    # [n_agent, n_step, hidden_dim]
                     if i + 1 < self.num_layers:
                         feat_a_t_dict[i + 1] = torch.cat(
                             (feat_a_t_dict[i + 1], feat_a_now.unsqueeze(1)), dim=1
                         )
 
+            # ! get outputs
             next_token_logits = self.token_predict_head(feat_a_now)
-            next_token_logits_list.append(next_token_logits)
-
-            # 安全获取下一时间步的GT数据
-            if n_step < max_steps:
-                pos_next_gt = tokenized_agent["gt_pos_raw"][:, n_step]
-                head_next_gt = tokenized_agent["gt_head_raw"][:, n_step]
-                valid_next_gt = tokenized_agent["gt_valid_raw"][:, n_step]
-            else:
-                pos_next_gt = torch.zeros(n_agent, 2, device=pos_a.device)
-                head_next_gt = torch.zeros(n_agent, device=pos_a.device)
-                valid_next_gt = torch.zeros(n_agent, dtype=torch.bool, device=pos_a.device)
-
+            next_token_logits_list.append(next_token_logits)  # [n_agent, n_token]
             next_token_idx, next_token_traj_all = sample_next_token_traj(
                 token_traj=tokenized_agent["token_traj"],
                 token_traj_all=tokenized_agent["token_traj_all"],
                 sampling_scheme=sampling_scheme,
+                # ! for most-likely sampling
                 next_token_logits=next_token_logits,
-                pos_now=pos_a[:, t_now],
-                head_now=head_a[:, t_now],
-                pos_next_gt=pos_next_gt,
-                head_next_gt=head_next_gt,
-                valid_next_gt=valid_next_gt,
-                token_agent_shape=tokenized_agent["token_agent_shape"],
-            )
-
+                # ! for nearest-pos sampling
+                pos_now=pos_a[:, t_now],  # [n_agent, 2]
+                head_now=head_a[:, t_now],  # [n_agent]
+                pos_next_gt=tokenized_agent["gt_pos_raw"][:, n_step],  # [n_agent, 2]
+                head_next_gt=tokenized_agent["gt_head_raw"][:, n_step],  # [n_agent]
+                valid_next_gt=tokenized_agent["gt_valid_raw"][:, n_step],  # [n_agent]
+                token_agent_shape=tokenized_agent["token_agent_shape"],  # [n_token, 2]
+            )  # next_token_idx: [n_agent], next_token_traj_all: [n_agent, 6, 4, 2]
             diff_xy = next_token_traj_all[:, -1, 0] - next_token_traj_all[:, -1, 3]
             next_token_action_list.append(
                 torch.cat(
                     [
-                        next_token_traj_all[:, -1].mean(1),
-                        torch.arctan2(diff_xy[:, [1]], diff_xy[:, [0]]),
+                        next_token_traj_all[:, -1].mean(1),  # [n_agent, 2]
+                        torch.arctan2(diff_xy[:, [1]], diff_xy[:, [0]]),  # [n_agent, 1]
                     ],
                     dim=-1,
-                )
+                )  # [n_agent, 3]
             )
-
+            # print("pos_a:",pos_a[6])
             token_traj_global = transform_to_global(
-                pos_local=next_token_traj_all.flatten(1, 2),
+                pos_local=next_token_traj_all.flatten(1, 2),  # [n_agent, 6*4, 2]
                 head_local=None,
-                pos_now=pos_a[:, t_now],
-                head_now=head_a[:, t_now],
+                pos_now=pos_a[:, t_now],  # [n_agent, 2]
+                head_now=head_a[:, t_now],  # [n_agent]
             )[0].view(*next_token_traj_all.shape)
+            # if not self.training:
+            #     pred_traj_10hz = torch.zeros(
+            #         [n_agent, n_step_future_10hz, 2], dtype=pos_a.dtype, device=pos_a.device
+            #     )
+            #     pred_head_10hz = torch.zeros(
+            #         [n_agent, n_step_future_10hz], dtype=pos_a.dtype, device=pos_a.device
+            #     )
+            #     pred_traj_10hz[:, t * 5 : (t + 1) * 5] = token_traj_global[:, 1:].mean(
+            #         2
+            #     )
+            #     diff_xy = token_traj_global[:, 1:, 0] - token_traj_global[:, 1:, 3]
+            #     pred_head_10hz[:, t * 5 : (t + 1) * 5] = torch.arctan2(
+            #         diff_xy[:, :, 1], diff_xy[:, :, 0]
+            #     )
 
-            if not self.training:
-                pred_traj_2hz[:, t] = token_traj_global[:, -1].mean(1)
-                diff_xy = token_traj_global[:, -1, 0] - token_traj_global[:, -1, 3]
-                pred_head_2hz[:, t] = torch.arctan2(
-                    diff_xy[:, 1], diff_xy[:, 0]
-                )
-
+            # ! get pos_a_next and head_a_next, spawn unseen agents
             pos_a_next = token_traj_global[:, -1].mean(dim=1)
             diff_xy_next = token_traj_global[:, -1, 0] - token_traj_global[:, -1, 3]
             head_a_next = torch.arctan2(diff_xy_next[:, 1], diff_xy_next[:, 0])
-            
-            # 安全赋值
-            if n_step < pred_idx.shape[1]:
-                pred_idx[:, n_step] = next_token_idx
+            pred_idx[:, n_step] = next_token_idx
 
+            # ! update tensors for for next step
             pred_valid[:, n_step] = pred_valid[:, t_now]
+            # pred_valid[:, n_step] = pred_valid[:, t_now] | mask_spawn
             pos_a = torch.cat([pos_a, pos_a_next.unsqueeze(1)], dim=1)
             head_a = torch.cat([head_a, head_a_next.unsqueeze(1)], dim=1)
             head_vector_a_next = torch.stack(
@@ -685,6 +678,7 @@ class SMARTAgentDecoder(nn.Module):
                 [head_vector_a, head_vector_a_next.unsqueeze(1)], dim=1
             )
 
+            # ! get agent_token_emb_next
             agent_token_emb_next = torch.zeros_like(agent_token_emb[:, 0])
             agent_token_emb_next[veh_mask] = agent_token_emb_veh[
                 next_token_idx[veh_mask]
@@ -699,7 +693,8 @@ class SMARTAgentDecoder(nn.Module):
                 [agent_token_emb, agent_token_emb_next.unsqueeze(1)], dim=1
             )
 
-            motion_vector_a = pos_a[:, -1] - pos_a[:, -2]
+            # ! get feat_a_next
+            motion_vector_a = pos_a[:, -1] - pos_a[:, -2]  # [n_agent, 2]
             x_a = torch.stack(
                 [
                     torch.norm(motion_vector_a, p=2, dim=-1),
@@ -709,31 +704,41 @@ class SMARTAgentDecoder(nn.Module):
                 ],
                 dim=-1,
             )
+            # [n_agent, hidden_dim]
             x_a = self.x_a_emb(continuous_inputs=x_a, categorical_embs=categorical_embs)
+            # [n_agent, 1, 2*hidden_dim]
             feat_a_next = torch.cat((agent_token_emb_next, x_a), dim=-1).unsqueeze(1)
             feat_a_next = self.fusion_emb(feat_a_next)
             feat_a = torch.cat([feat_a, feat_a_next], dim=1)
 
         out_dict = {
+            # action that goes from [(10->15), ..., (85->90)]
             "next_token_logits": torch.stack(next_token_logits_list, dim=1),
-            "next_token_valid": pred_valid[:, 1:-1],
-            "pred_pos": pos_a,
-            "pred_head": head_a,
-            "pred_valid": pred_valid,
-            "pred_idx": pred_idx,
-            "gt_pos_raw": tokenized_agent["gt_pos_raw"],
-            "gt_head_raw": tokenized_agent["gt_head_raw"],
-            "gt_valid_raw": tokenized_agent["gt_valid_raw"],
-            "gt_pos": tokenized_agent["gt_pos"],
-            "gt_head": tokenized_agent["gt_heading"],
-            "gt_valid": tokenized_agent["valid_mask"],
+            "next_token_valid": pred_valid[:, 1:-1],  # [n_agent, 16]
+            # for step {5, 10, ..., 90} and act [(0->5), (5->10), ..., (85->90)]
+            "pred_pos": pos_a,  # [n_agent, 18, 2]
+            "pred_head": head_a,  # [n_agent, 18]
+            "pred_valid": pred_valid,  # [n_agent, 18]
+            "pred_idx": pred_idx,  # [n_agent, 18]
+            # for step {5, 10, ..., 90}
+            "gt_pos_raw": tokenized_agent["gt_pos_raw"],  # [n_agent, 18, 2]
+            "gt_head_raw": tokenized_agent["gt_head_raw"],  # [n_agent, 18]
+            "gt_valid_raw": tokenized_agent["gt_valid_raw"],  # [n_agent, 18]
+            # or use the tokenized gt
+            "gt_pos": tokenized_agent["gt_pos"],  # [n_agent, 18, 2]
+            "gt_head": tokenized_agent["gt_heading"],  # [n_agent, 18]
+            "gt_valid": tokenized_agent["valid_mask"],  # [n_agent, 18]
+            # for shifting proxy targets by lr
             "next_token_action": torch.stack(next_token_action_list, dim=1),
         }
 
-        if not self.training:
-            out_dict["pred_traj_2hz"] = pred_traj_2hz
-            out_dict["pred_head_2hz"] = pred_head_2hz
-            pred_z = tokenized_agent["gt_z_raw"].unsqueeze(1)
-            out_dict["pred_z_2hz"] = pred_z.expand(-1, pred_traj_2hz.shape[1])
+        if not self.training:  # 10hz predictions for wosac evaluation and submission
+            out_dict['pred_traj_2hz']=pos_a[:, 2:]  # [n_agent, 16, 2]
+            out_dict['pred_head_2hz']=head_a[:, 2:]
+            # out_dict["pred_traj_10hz"] = pred_traj_10hz
+            # out_dict["pred_head_10hz"] = pred_head_10hz
+            pred_z = tokenized_agent["gt_z_raw"].unsqueeze(1)  # [n_agent, 1]
+            out_dict['pred_z_2hz']=pred_z.expand(-1, pos_a[:, 2:].shape[1])
+            # out_dict["pred_z_10hz"] = pred_z.expand(-1, pred_traj_10hz.shape[1])
 
         return out_dict

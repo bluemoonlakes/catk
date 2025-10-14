@@ -23,20 +23,42 @@ class minADE(Metric):
         self.add_state("sum", default=tensor(0.0), dist_reduce_fx="sum")
         self.add_state("count", default=tensor(0.0), dist_reduce_fx="sum")
 
+    # def update(
+    #     self,
+    #     pred: Tensor,  # [n_agent, n_rollout, n_step, 2]
+    #     target: Tensor,  # [n_agent, n_step, 2]
+    #     target_valid: Tensor,  # [n_agent, n_step]
+    # ) -> None:
+    #     # [n_agent, n_rollout, n_step]
+    #     dist = torch.norm(pred - target.unsqueeze(1), p=2, dim=-1)
+    #     dist = (dist * target_valid.unsqueeze(1)).sum(-1).min(-1).values  # [n_agent]
+    #     dist = dist / (target_valid.sum(-1) + 1e-6)  # [n_agent]
+    #     print(dist)
+    #     self.sum += dist.sum()
+    #     self.count += target_valid.any(-1).sum()
     def update(
-        self,
-        pred: Tensor,  # [n_agent, n_rollout, n_step, 2]
-        target: Tensor,  # [n_agent, n_step, 2]
-        target_valid: Tensor,  # [n_agent, n_step]
-    ) -> None:
-
-        # [n_agent, n_rollout, n_step]
-        dist = torch.norm(pred - target.unsqueeze(1), p=2, dim=-1)
-        dist = (dist * target_valid.unsqueeze(1)).sum(-1).min(-1).values  # [n_agent]
-
-        dist = dist / (target_valid.sum(-1) + 1e-6)  # [n_agent]
-        self.sum += dist.sum()
-        self.count += target_valid.any(-1).sum()
-
+            self,
+            pred: Tensor,  # [n_agent, n_rollout, n_step, 2]
+            target: Tensor,  # [n_agent, n_step, 2]
+            target_valid: Tensor,  # [n_agent, n_step]
+            token: str = ""  # 新增：数据的标签字符串
+        ) -> None:
+            # [n_agent, n_rollout, n_step]
+            dist = torch.norm(pred - target.unsqueeze(1), p=2, dim=-1)
+            dist = (dist * target_valid.unsqueeze(1)).sum(-1).min(-1).values  # [n_agent]
+            dist = dist / (target_valid.sum(-1) + 1e-6)  # [n_agent]
+            
+            # 检查是否有大于1000的元素
+            if len(dist) > 0:
+                large_dist_mask = dist > 1000
+                if large_dist_mask.any():
+                    large_dist_indices = torch.where(large_dist_mask)[0]
+                    large_dist_values = dist[large_dist_mask]
+                    
+                    print(f"警告: Token '{token}' 中有 {len(large_dist_indices)} 个距离值大于1000")
+                    print(f"大于1000的索引: {large_dist_indices.cpu().numpy()}")
+                    print(f"对应的距离值: {large_dist_values.cpu().numpy()}")
+            self.sum += dist.sum()
+            self.count += target_valid.any(-1).sum()
     def compute(self) -> torch.Tensor:
         return self.sum / self.count

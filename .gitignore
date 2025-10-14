@@ -3,4 +3,57 @@
 **/logs
 data/
 result/
-results/
+result_final_train/
+# 数据文件
+*.pkl
+*.pkl.gz
+*.h5
+*.hdf5
+*.npy
+*.npz
+
+# 压缩文件
+*.tar.gz
+*.zip
+*.7z
+
+# 日志和缓存
+logs/
+*.log
+core.*
+*.core
+.cache/
+__pycache__/
+*.pyc
+
+# 大目录和结果文件
+result_final_train/
+checkpoints/
+models/
+data/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# IDE文件
+.vscode/
+.idea/
+*.code-workspace
+
+# 环境文件
+.env
+.venv
+venv/
+
+# 临时文件
+*.tmp
+*.temp
+.tmp/
+temp/
+
+# 特定的大文件
+my_data.tar.gz
+logs.tar.gz

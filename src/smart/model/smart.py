@@ -71,10 +71,30 @@ class SMART(LightningModule):
 
         self.training_rollout_sampling = model_config.training_rollout_sampling
         self.validation_rollout_sampling = model_config.validation_rollout_sampling
-        self.result_save_dir = '/data1/lqf/MMSim++/catk/result'
+        self.result_save_dir = '/inspire/hdd/project/wuliqifa/chenxinyan-240108120066/lizeyu/catk/result'
 
     def training_step(self, data, batch_idx):
+        # if torch.cuda.is_available():
+        #     device = torch.cuda.current_device()
+        #     allocated = torch.cuda.memory_allocated(device)  # 当前分配的显存
+        #     cached = torch.cuda.memory_reserved(device)      # 缓存分配的显存
+        #     allocated_mb = allocated / 1024**2
+        #     cached_mb = cached / 1024**2
+        #     total_mb = torch.cuda.get_device_properties(device).total_memory / 1024**2
+        #     print('before tokenization:')
+        #     print(f"当前GPU显存使用: {allocated_mb:.2f} MB / {total_mb:.2f} MB")
+        #     print(f"缓存显存: {cached_mb:.2f} MB")
         tokenized_map, tokenized_agent = self.token_processor(data)
+        # if torch.cuda.is_available():
+        #     device = torch.cuda.current_device()
+        #     allocated = torch.cuda.memory_allocated(device)  # 当前分配的显存
+        #     cached = torch.cuda.memory_reserved(device)      # 缓存分配的显存
+        #     allocated_mb = allocated / 1024**2
+        #     cached_mb = cached / 1024**2
+        #     total_mb = torch.cuda.get_device_properties(device).total_memory / 1024**2
+        #     print('after tokenization:')
+        #     print(f"当前GPU显存使用: {allocated_mb:.2f} MB / {total_mb:.2f} MB")
+        #     print(f"缓存显存: {cached_mb:.2f} MB")
         if self.training_rollout_sampling.num_k <= 0:
             pred = self.encoder(tokenized_map, tokenized_agent)
         else:
@@ -83,16 +103,29 @@ class SMART(LightningModule):
                 tokenized_agent,
                 sampling_scheme=self.training_rollout_sampling,
             )
+        # if torch.cuda.is_available():
+        #     device = torch.cuda.current_device()
+        #     allocated = torch.cuda.memory_allocated(device)  # 当前分配的显存
+        #     cached = torch.cuda.memory_reserved(device)      # 缓存分配的显存
+        #     allocated_mb = allocated / 1024**2
+        #     cached_mb = cached / 1024**2
+        #     total_mb = torch.cuda.get_device_properties(device).total_memory / 1024**2
+        #     print('after encoder:')
+        #     print(f"当前GPU显存使用: {allocated_mb:.2f} MB / {total_mb:.2f} MB")
+        #     print(f"缓存显存: {cached_mb:.2f} MB")
 
+        # 计算损失
         loss = self.training_loss(
             **pred,
-            token_agent_shape=tokenized_agent["token_agent_shape"],  # [n_agent, 2]
-            token_traj=tokenized_agent["token_traj"],  # [n_agent, n_token, 4, 2]
-            train_mask=data["agent"]["train_mask"],  # [n_agent]
+            token_agent_shape=tokenized_agent["token_agent_shape"],
+            token_traj=tokenized_agent["token_traj"],
+            train_mask=data["agent"]["train_mask"],
             current_epoch=self.current_epoch,
         )
+        
+        # 记录损失
         self.log("train/loss", loss, on_step=True, batch_size=1)
-
+        
         return loss
 
     def validation_step(self, data, batch_idx):
@@ -136,6 +169,7 @@ class SMART(LightningModule):
                 pred_head.append(pred["pred_head_2hz"])
 
             pred_traj = torch.stack(pred_traj, dim=1)  # [n_ag, n_rollout, n_step, 2]
+            # print("ped_traj:",pred_traj[6])
             pred_z = torch.stack(pred_z, dim=1)  # [n_ag, n_rollout, n_step]
             pred_head = torch.stack(pred_head, dim=1)  # [n_ag, n_rollout, n_step]
             simulated_states = torch.cat([pred_traj, pred_z.unsqueeze(-1), pred_head.unsqueeze(-1)], dim=-1).transpose(0,1)
@@ -145,40 +179,42 @@ class SMART(LightningModule):
 
                 with open(os.path.join(self.result_save_dir,data.scenario_id[i]+'.pkl'),'wb') as f: 
                     pickle.dump(result,f)
+                    #生成的文件维度为[n_rollout,n_agent,n_step,4]#
             # # ! WOSAC
             scenario_rollouts = None
-            # if self.wosac_submission.is_active:  # ! save WOSAC submission
-            #     self.wosac_submission.update(
-            #         scenario_id=data["scenario_id"],
-            #         agent_id=data["agent"]["id"],
-            #         agent_batch=data["agent"]["batch"],
-            #         pred_traj=pred_traj,
-            #         pred_z=pred_z,
-            #         pred_head=pred_head,
-            #         global_rank=self.global_rank,
-            #     )
-            #     _gpu_dict_sync = self.wosac_submission.compute()
-            #     if self.global_rank == 0:
-            #         for k in _gpu_dict_sync.keys():  # single gpu fix
-            #             if type(_gpu_dict_sync[k]) is list:
-            #                 _gpu_dict_sync[k] = _gpu_dict_sync[k][0]
-            #         scenario_rollouts = get_scenario_rollouts(**_gpu_dict_sync)
-            #         self.wosac_submission.aggregate_rollouts(scenario_rollouts)
-            #     self.wosac_submission.reset()
-
-            # else:  # ! compute metrics, disable if save WOSAC submission
-            if not self.wosac_submission.is_active:
-                self.minADE.update(
-                    pred=pred_traj,
-                    target=data["agent"]["position"][
-                        :, self.num_historical_steps :, : pred_traj.shape[-1]
-                    ],
-                    target_valid=data["agent"]["valid_mask"][
-                        :, self.num_historical_steps :
-                    ],
+            if self.wosac_submission.is_active:  # ! save WOSAC submission
+                self.wosac_submission.update(
+                    scenario_id=data["scenario_id"],
+                    agent_id=data["agent"]["id"],
+                    agent_batch=data["agent"]["batch"],
+                    pred_traj=pred_traj,
+                    pred_z=pred_z,
+                    pred_head=pred_head,
+                    global_rank=self.global_rank,
                 )
+                _gpu_dict_sync = self.wosac_submission.compute()
+                if self.global_rank == 0:
+                    for k in _gpu_dict_sync.keys():  # single gpu fix
+                        if type(_gpu_dict_sync[k]) is list:
+                            _gpu_dict_sync[k] = _gpu_dict_sync[k][0]
+                    scenario_rollouts = get_scenario_rollouts(**_gpu_dict_sync)
+                    self.wosac_submission.aggregate_rollouts(scenario_rollouts)
+                self.wosac_submission.reset()
 
-                # # WOSAC metrics
+            else:  # ! compute metrics, disable if save WOSAC submission
+                if not self.wosac_submission.is_active:
+                    self.minADE.update(
+                        pred=pred_traj,
+                        target=data["agent"]["position"][
+                            :, self.num_historical_steps :, : pred_traj.shape[-1]
+                        ],
+                        target_valid=data["agent"]["valid_mask"][
+                            :, self.num_historical_steps :
+                        ],
+                        token=data["scenario_id"],
+                    )
+
+                # WOSAC metrics
                 # if batch_idx < self.n_batch_wosac_metric:
                 #     device = pred_traj.device
                 #     scenario_rollouts = get_scenario_rollouts(
@@ -213,30 +249,17 @@ class SMART(LightningModule):
     def on_validation_epoch_end(self):
         if self.val_closed_loop:
             if not self.wosac_submission.is_active:
-                # epoch_wosac_metrics = self.wosac_metrics.compute()
-                # epoch_wosac_metrics["val_closed/ADE"] = self.minADE.compute()
-                # if self.global_rank == 0:
-                #     epoch_wosac_metrics["epoch"] = (
-                #         self.log_epoch if self.log_epoch >= 0 else self.current_epoch
-                #     )
-                #     self.logger.log_metrics(epoch_wosac_metrics)
-
-                # self.wosac_metrics.reset()
-                # self.minADE.reset()
-
-                # 只计算 minADE，移除 WOSAC 指标
-                ade_value = self.minADE.compute()
-                print(f"Final minADE for epoch: {ade_value:.4f}")
-                epoch_metrics = {"val_closed/ADE": ade_value}
-                
+                epoch_wosac_metrics = self.wosac_metrics.compute()
+                epoch_wosac_metrics["val_closed/ADE"] = self.minADE.compute()
                 if self.global_rank == 0:
-                    epoch_metrics["epoch"] = (
+                    epoch_wosac_metrics["epoch"] = (
                         self.log_epoch if self.log_epoch >= 0 else self.current_epoch
                     )
-                    self.logger.log_metrics(epoch_metrics)
+                    self.logger.log_metrics(epoch_wosac_metrics)
 
-                # 只重置 minADE
+                self.wosac_metrics.reset()
                 self.minADE.reset()
+
             if self.global_rank == 0:
                 if self.wosac_submission.is_active:
                     self.wosac_submission.save_sub_file()

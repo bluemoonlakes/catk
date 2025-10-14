@@ -17,7 +17,6 @@ import hydra
 import lightning as L
 import torch
 import wandb
-import os
 from lightning import Callback, LightningDataModule, LightningModule, Trainer
 from lightning.pytorch.loggers import Logger
 from lightning.pytorch.loggers.wandb import WandbLogger
@@ -30,45 +29,35 @@ from src.utils import (
     log_hyperparameters,
     print_config_tree,
 )
-
+import os
+os.environ["WANDB_MODE"] = "offline"
 log = RankedLogger(__name__, rank_zero_only=True)
-
 torch.set_float32_matmul_precision("high")
+
 
 def run(cfg: DictConfig) -> None:
     if cfg.get("seed"):
         L.seed_everything(cfg.seed, workers=True)
-    # 获取当前进程的全局排名
-    global_rank = int(os.environ.get("RANK", 0))
-    local_rank = int(os.environ.get("LOCAL_RANK", 0))
-    
-    # 只在主进程上执行某些操作（如数据下载）
-    if global_rank == 0:
-        log.info(f"Instantiating datamodule <{cfg.data._target_}>")
-    
-    datamodule: LightningDataModule = hydra.utils.instantiate(cfg.data)
-    
-    if global_rank == 0:
-        log.info(f"Instantiating model <{cfg.model._target_}>")
-    
-    model: LightningModule = hydra.utils.instantiate(cfg.model, _recursive_=False)
-    # log.info(f"Instantiating datamodule <{cfg.data._target_}>")
-    # datamodule: LightningDataModule = hydra.utils.instantiate(cfg.data) #载入datamodule
 
-    # log.info(f"Instantiating model <{cfg.model._target_}>")
-    # model: LightningModule = hydra.utils.instantiate(cfg.model, _recursive_=False)  #载入model
+    log.info(f"Instantiating datamodule <{cfg.data._target_}>")
+    datamodule: LightningDataModule = hydra.utils.instantiate(cfg.data)
+
+    log.info(f"Instantiating model <{cfg.model._target_}>")
+    model: LightningModule = hydra.utils.instantiate(cfg.model, _recursive_=False)
 
     log.info("Instantiating callbacks...")
-    callbacks: List[Callback] = instantiate_callbacks(cfg.get("callbacks")) #载入回调器#
+    callbacks: List[Callback] = instantiate_callbacks(cfg.get("callbacks"))
 
     log.info(f"Instantiating loggers...")
-    logger: List[Logger] = instantiate_loggers(cfg.get("logger")) #载入日志#
+    logger: List[Logger] = instantiate_loggers(cfg.get("logger"))
     # setup model watching
-    for _logger in logger:
-        log.info(f"Instantiating trainer <{cfg.trainer._target_}>")
-        trainer: Trainer = hydra.utils.instantiate(
-            cfg.trainer, callbacks=callbacks, logger=logger
-        ) #实例化trainer#
+    # for _logger in logger:
+    #     if isinstance(_logger, WandbLogger):
+            # _logger.watch(model, log="all")
+    log.info(f"Instantiating trainer <{cfg.trainer._target_}>")
+    trainer: Trainer = hydra.utils.instantiate(
+        cfg.trainer, callbacks=callbacks, logger=logger
+    )
 
     log.info("Logging hyperparameters!")
     log_hyperparameters(
